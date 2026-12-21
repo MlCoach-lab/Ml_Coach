@@ -17,7 +17,7 @@ class CoachSpeaker(context: Context) {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 ready = true
-                tts?.language = Locale.US
+                tts?.setLanguage(Locale.US)
                 tts?.setSpeechRate(1.05f)
                 tts?.setPitch(1.0f)
             }

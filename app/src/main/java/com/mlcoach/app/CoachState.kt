@@ -43,20 +43,20 @@ object CoachBus {
 
     fun emitFrame(f: VisionFrame) {
         lastFrame = f
-        notifyAll()
+        notifyBus()
     }
 
     fun emitAdvice(a: TacticalAdvice) {
         lastAdvice = a
-        notifyAll()
+        notifyBus()
     }
 
     fun setRunning(r: Boolean) {
         isRunning = r
-        notifyAll()
+        notifyBus()
     }
 
-    private fun notifyAll() {
+    private fun notifyBus() {
         val snapshot = synchronized(listeners) { listeners.toList() }
         snapshot.forEach { it(lastFrame, lastAdvice, isRunning) }
     }
