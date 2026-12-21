@@ -20,8 +20,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.util.DisplayMetrics
-import android.view.Display
-import android.view.Surface
 import android.view.WindowManager
 
 class CoachService : Service() {
@@ -39,9 +37,6 @@ class CoachService : Service() {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
-    private var displayManager: DisplayManager? = null
-    private var displayListener: DisplayManager.DisplayListener? = null
-    private var currentRotation: Int = -1
 
     private lateinit var vision: VisionAnalyzer
     private lateinit var tactical: TacticalEngine
@@ -50,6 +45,7 @@ class CoachService : Service() {
 
     private var lastAnalyzeMs = 0L
     private var projectionCallback: MediaProjection.Callback? = null
+    private var virtualDisplayCreated = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -133,31 +129,13 @@ class CoachService : Service() {
         }
         projection.registerCallback(projectionCallback!!, captureHandler)
 
-        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        val initialRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-        currentRotation = initialRotation
-
-        displayListener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) {}
-            override fun onDisplayRemoved(displayId: Int) {}
-            override fun onDisplayChanged(displayId: Int) {
-                if (displayId == Display.DEFAULT_DISPLAY) {
-                    val newRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-                    if (newRot != currentRotation) {
-                        currentRotation = newRot
-                        createVirtualDisplayForRotation(projection, newRot)
-                    }
-                }
-            }
-        }
-        displayManager?.registerDisplayListener(displayListener, captureHandler)
-
-        createVirtualDisplayForRotation(projection, initialRotation)
+        // Create virtual display only once - Android 14+ forbids creating it multiple times
+        createVirtualDisplayOnce(projection)
     }
 
-    private fun createVirtualDisplayForRotation(projection: MediaProjection, rotation: Int) {
-        try { virtualDisplay?.release() } catch (_: Throwable) {}
-        try { imageReader?.close() } catch (_: Throwable) {}
+    private fun createVirtualDisplayOnce(projection: MediaProjection) {
+        if (virtualDisplayCreated) return
+        virtualDisplayCreated = true
 
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
@@ -167,21 +145,23 @@ class CoachService : Service() {
         val longEdge = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
         val shortEdge = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
         val scale = 1280f / longEdge.toFloat()
-        val isPortrait = rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180
 
-        val captureW = ((if (isPortrait) shortEdge else longEdge) * scale).toInt().coerceAtLeast(320)
-        val captureH = ((if (isPortrait) longEdge else shortEdge) * scale).toInt().coerceAtLeast(320)
+        // Always use landscape dimensions because MLBB is landscape; if device is portrait,
+        // we still create a landscape-sized buffer to keep analysis consistent.
+        val captureW = (longEdge * scale).toInt().coerceAtLeast(640)
+        val captureH = (shortEdge * scale).toInt().coerceAtLeast(360)
 
         val reader = ImageReader.newInstance(captureW, captureH, PixelFormat.RGBA_8888, 2)
         imageReader = reader
         lastAnalyzeMs = 0L
 
         reader.setOnImageAvailableListener({ r ->
-            val image: Image = try {
+            val image: Image? = try {
                 r.acquireLatestImage()
             } catch (_: Throwable) {
                 null
-            } ?: return@setOnImageAvailableListener
+            }
+            if (image == null) return@setOnImageAvailableListener
 
             val now = System.currentTimeMillis()
             if (now - lastAnalyzeMs < 900L) {
@@ -244,9 +224,6 @@ class CoachService : Service() {
 
     override fun onDestroy() {
         CoachBus.updateRunning(false)
-        try {
-            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
-        } catch (_: Throwable) {}
         try { virtualDisplay?.release() } catch (_: Throwable) {}
         try { imageReader?.close() } catch (_: Throwable) {}
         try {
