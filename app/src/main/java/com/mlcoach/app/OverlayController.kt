@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -45,14 +46,15 @@ class OverlayController(private val context: Context) {
                 }
             }
 
-            val bubbleSize = (52 * context.resources.displayMetrics.density).toInt()
+            val density = context.resources.displayMetrics.density
+            val bubbleSize = (48 * density).toInt()
             val bubbleParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
             panel = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(18, 10, 18, 10)
+                setPadding(16, 8, 16, 8)
                 background = GradientDrawable().apply {
-                    cornerRadius = 20f
+                    cornerRadius = 18f
                     setColor(Color.parseColor("#CC101418"))
                     setStroke(2, Color.parseColor("#33B5E5"))
                 }
@@ -60,14 +62,14 @@ class OverlayController(private val context: Context) {
 
             adviceView = TextView(context).apply {
                 text = "ML Coach ready"
-                textSize = 13f
+                textSize = 12f
                 setTextColor(Color.WHITE)
-                maxWidth = (210 * context.resources.displayMetrics.density).toInt()
+                maxWidth = (185 * density).toInt()
             }
 
             statsView = TextView(context).apply {
                 text = "Waiting for screen capture..."
-                textSize = 11f
+                textSize = 10.5f
                 setTextColor(Color.parseColor("#B0BEC5"))
             }
 
@@ -78,8 +80,19 @@ class OverlayController(private val context: Context) {
             val panelParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 8 }
+            ).apply { topMargin = 6 }
             container.addView(panel, panelParams)
+
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(dm)
+            val isLandscape = dm.widthPixels > dm.heightPixels
+            val startX = if (isLandscape) {
+                (dm.widthPixels * 0.72f).toInt().coerceAtLeast(24)
+            } else {
+                (dm.widthPixels * 0.45f).toInt().coerceAtLeast(24)
+            }
+            val startY = (dm.heightPixels * 0.10f).toInt().coerceAtLeast(80)
 
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -90,8 +103,8 @@ class OverlayController(private val context: Context) {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = 24
-                y = 120
+                x = startX
+                y = startY
             }
 
             attachDrag(bubble!!, lp)
@@ -137,13 +150,28 @@ class OverlayController(private val context: Context) {
 
     fun update(advice: TacticalAdvice?, frame: VisionFrame?) {
         main.post {
-            if (frame != null) {
-                val clockStr = frame.gameClockSec?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "--:--"
-                val alive = if (frame.isLikelyDead) "DEAD" else "ALIVE"
-                statsView?.text = "⏱ $clockStr | E:${frame.enemyIcons} A:${frame.allyIcons} | $alive | ${(frame.confidence * 100).toInt()}%"
+            if (frame == null) {
+                statsView?.text = "Waiting for screen capture..."
+                return@post
             }
+
+            if (!frame.inMatch) {
+                adviceView?.text = "🎮 Lobby / waiting for MLBB match..."
+                statsView?.text = "⏱ --:-- | Not in match"
+                return@post
+            }
+
+            val clockStr = frame.gameClockSec?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "--:--"
+            val alive = if (frame.isLikelyDead) "DEAD" else "ALIVE"
+            statsView?.text = "⏱ $clockStr | E:${frame.enemyIcons} A:${frame.allyIcons} | $alive | ${(frame.confidence * 100).toInt()}%"
+
             if (advice != null) {
                 adviceView?.text = "🎯 ${advice.text}"
+            } else {
+                val cur = adviceView?.text?.toString() ?: ""
+                if (cur.startsWith("🎮") || cur == "ML Coach ready") {
+                    adviceView?.text = "In match — analyzing..."
+                }
             }
         }
     }

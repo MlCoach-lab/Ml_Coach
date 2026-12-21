@@ -14,7 +14,8 @@ data class VisionFrame(
     val isLikelyDead: Boolean = false,
     val respawnSec: Int? = null,
     val avgBrightness: Float = 0f,
-    val confidence: Float = 0.5f
+    val confidence: Float = 0.5f,
+    val inMatch: Boolean = false
 )
 
 data class TacticalAdvice(

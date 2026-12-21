@@ -3,8 +3,16 @@ package com.mlcoach.app
 class TacticalEngine {
     private val history = ArrayDeque<VisionFrame>()
     private val lastRuleTime = mutableMapOf<String, Long>()
+    private var matchStartMs: Long = 0L
 
     fun evaluate(frame: VisionFrame, nowMs: Long): TacticalAdvice? {
+        if (!frame.inMatch) {
+            matchStartMs = 0L
+            return null
+        }
+        if (matchStartMs == 0L) matchStartMs = nowMs
+        if (nowMs - matchStartMs < 2500L) return null
+
         history.addLast(frame)
         if (history.size > 8) history.removeFirst()
 
@@ -18,8 +26,12 @@ class TacticalEngine {
         }
 
         if (frame.isLikelyDead) {
-            val extra = frame.respawnSec?.let { " ($it s)" } ?: ""
-            add("DEAD", 100, 12_000, 0.9f, "You are down$extra. Watch minimap and wait for team before re-engaging.")
+            val text = if (frame.respawnSec != null) {
+                "You are down. Respawn in ${frame.respawnSec} seconds. Watch minimap and wait for team."
+            } else {
+                "You are down. Watch minimap and wait for team before re-engaging."
+            }
+            add("DEAD", 100, 15_000, 0.9f, text)
         }
 
         val recentMaxEnemies = history.maxOfOrNull { it.enemyIcons } ?: 0

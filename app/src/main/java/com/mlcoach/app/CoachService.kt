@@ -20,6 +20,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 
 class CoachService : Service() {
@@ -37,6 +39,9 @@ class CoachService : Service() {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var currentRotation: Int = -1
 
     private lateinit var vision: VisionAnalyzer
     private lateinit var tactical: TacticalEngine
@@ -128,38 +133,80 @@ class CoachService : Service() {
         }
         projection.registerCallback(projectionCallback!!, captureHandler)
 
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val initialRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        currentRotation = initialRotation
+
+        displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    val newRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                    if (newRot != currentRotation) {
+                        currentRotation = newRot
+                        createVirtualDisplayForRotation(projection, newRot)
+                    }
+                }
+            }
+        }
+        displayManager?.registerDisplayListener(displayListener, captureHandler)
+
+        createVirtualDisplayForRotation(projection, initialRotation)
+    }
+
+    private fun createVirtualDisplayForRotation(projection: MediaProjection, rotation: Int) {
+        try { virtualDisplay?.release() } catch (_: Throwable) {}
+        try { imageReader?.close() } catch (_: Throwable) {}
+
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(dm)
 
-        val scale = 640f / dm.widthPixels.toFloat()
-        val captureW = (dm.widthPixels * scale).toInt().coerceAtLeast(320)
-        val captureH = (dm.heightPixels * scale).toInt().coerceAtLeast(320)
+        val longEdge = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+        val shortEdge = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+        val scale = 1280f / longEdge.toFloat()
+        val isPortrait = rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180
+
+        val captureW = ((if (isPortrait) shortEdge else longEdge) * scale).toInt().coerceAtLeast(320)
+        val captureH = ((if (isPortrait) longEdge else shortEdge) * scale).toInt().coerceAtLeast(320)
 
         val reader = ImageReader.newInstance(captureW, captureH, PixelFormat.RGBA_8888, 2)
         imageReader = reader
+        lastAnalyzeMs = 0L
 
         reader.setOnImageAvailableListener({ r ->
-            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val image: Image = try {
+                r.acquireLatestImage()
+            } catch (_: Throwable) {
+                null
+            } ?: return@setOnImageAvailableListener
+
             val now = System.currentTimeMillis()
-            if (now - lastAnalyzeMs < 950L) {
+            if (now - lastAnalyzeMs < 900L) {
                 image.close()
                 return@setOnImageAvailableListener
             }
             lastAnalyzeMs = now
+
             try {
                 val bitmap = imageToBitmap(image)
                 val frame = vision.analyze(bitmap, now)
                 bitmap.recycle()
                 CoachBus.emitFrame(frame)
-                overlay.update(null, frame)
 
-                val advice = tactical.evaluate(frame, now)
-                if (advice != null) {
-                    CoachBus.emitAdvice(advice)
-                    overlay.update(advice, frame)
-                    speaker.speak(advice.text)
+                if (frame.inMatch) {
+                    val advice = tactical.evaluate(frame, now)
+                    if (advice != null) {
+                        CoachBus.emitAdvice(advice)
+                        overlay.update(advice, frame)
+                        speaker.speak(advice.text)
+                    } else {
+                        overlay.update(null, frame)
+                    }
+                } else {
+                    overlay.update(null, frame)
                 }
             } catch (_: Throwable) {
             } finally {
@@ -198,18 +245,15 @@ class CoachService : Service() {
     override fun onDestroy() {
         CoachBus.updateRunning(false)
         try {
-            virtualDisplay?.release()
+            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         } catch (_: Throwable) {}
-        try {
-            imageReader?.close()
-        } catch (_: Throwable) {}
+        try { virtualDisplay?.release() } catch (_: Throwable) {}
+        try { imageReader?.close() } catch (_: Throwable) {}
         try {
             projectionCallback?.let { mediaProjection?.unregisterCallback(it) }
             mediaProjection?.stop()
         } catch (_: Throwable) {}
-        try {
-            captureThread?.quitSafely()
-        } catch (_: Throwable) {}
+        try { captureThread?.quitSafely() } catch (_: Throwable) {}
         overlay.hide()
         speaker.shutdown()
         vision.close()
