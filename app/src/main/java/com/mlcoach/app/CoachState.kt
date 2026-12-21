@@ -51,7 +51,7 @@ object CoachBus {
         notifyBus()
     }
 
-    fun setRunning(r: Boolean) {
+    fun updateRunning(r: Boolean) {
         isRunning = r
         notifyBus()
     }

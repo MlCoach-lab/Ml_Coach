@@ -77,7 +77,7 @@ class CoachService : Service() {
 
         startForegroundCompat()
         overlay.show()
-        CoachBus.setRunning(true)
+        CoachBus.updateRunning(true)
         startCapture(resultCode, data)
 
         return START_NOT_STICKY
@@ -196,7 +196,7 @@ class CoachService : Service() {
     }
 
     override fun onDestroy() {
-        CoachBus.setRunning(false)
+        CoachBus.updateRunning(false)
         try {
             virtualDisplay?.release()
         } catch (_: Throwable) {}
