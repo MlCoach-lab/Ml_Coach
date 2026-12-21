@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "MLCoach"
+rootProject.name = "ML_Coach"
 include(":app")

@@ -2,338 +2,216 @@ package com.mlcoach.app
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import com.google.android.gms.tasks.Tasks
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.tasks.await
+import java.util.regex.Pattern
+
+data class VisionReading(
+    val inMatch: Boolean,
+    val parsedClockSeconds: Int?,
+    val gold: Int?,
+    val isDead: Boolean,
+    val respawnSeconds: Int?,
+    val allyBlobs: Int,
+    val enemyBlobs: Int,
+    val rawSummary: String
+)
 
 class VisionAnalyzer {
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    private var baseClockSec: Int? = null
-    private var baseClockMs: Long = 0L
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_TOOLS)
 
-    private data class OcrLine(val text: String, val cx: Float, val cy: Float)
-    private data class Blob(val cx: Float, val cy: Float, val score: Int)
+    private val clockPattern = Pattern.compile("\\b([0-5]?\\d):([0-5]\\d)\\b")
+    private val goldPattern = Pattern.compile("\\$?\\s*(\\d{1,5})(?:\\s*/\\s*\\d{1,5})?")
+    private val respawnPattern = Pattern.compile("\\b(\\d{1,3})\\s*s?\\b")
 
-    fun analyze(bitmap: Bitmap, nowMs: Long): VisionFrame {
-        val w = bitmap.width
-        val h = bitmap.height
-
-        // One full OCR pass with generous timeout
-        val fullLines = ocrBitmap(bitmap, 3500)
-        val fullText = fullLines.joinToString(" ") { it.text }
-        val lower = fullText.lowercase()
-
-        var clockSec: Int? = null
-        var scoreBlue: Int? = null
-        var scoreRed: Int? = null
-        var respawnSec: Int? = null
-        var hasDeathText = false
-
-        // 1. Parse clock + score combo: "0 00:51 0"
-        val comboRegex = Regex("\\b([0-9]{1,2})\\s+([0-9]{1,2}):([0-5][0-9])\\s+([0-9]{1,2})\\b")
-        comboRegex.find(fullText)?.let { m ->
-            scoreBlue = m.groupValues[1].toIntOrNull()
-            val mins = m.groupValues[2].toIntOrNull() ?: 0
-            val secs = m.groupValues[3].toIntOrNull() ?: 0
-            val total = mins * 60 + secs
-            if (total in 0..1800) clockSec = total
-            scoreRed = m.groupValues[4].toIntOrNull()
-        }
-
-        if (clockSec == null) {
-            val clockRegex = Regex("\\b([0-9]{1,2}):([0-5][0-9])\\b")
-            clockRegex.find(fullText)?.let { m ->
-                val mins = m.groupValues[1].toIntOrNull() ?: 0
-                val secs = m.groupValues[2].toIntOrNull() ?: 0
-                val total = mins * 60 + secs
-                if (total in 0..1800) clockSec = total
-            }
-        }
-
-        if (scoreBlue == null || scoreRed == null) {
-            val scoreRegex = Regex("\\b([0-9]{1,2})\\s*[-:|]\\s*([0-9]{1,2})\\b")
-            scoreRegex.find(fullText)?.let {
-                scoreBlue = scoreBlue ?: it.groupValues[1].toIntOrNull()
-                scoreRed = scoreRed ?: it.groupValues[2].toIntOrNull()
-            }
-        }
-
-        // 2. If full OCR missed clock, retry top-center 2x upscale
-        if (clockSec == null && w >= h) {
-            val topLines = ocrRegion(bitmap, 0.25f, 0.0f, 0.75f, 0.16f, 2, 1800)
-            val topText = topLines.joinToString(" ") { it.text }
-            comboRegex.find(topText)?.let { m ->
-                scoreBlue = scoreBlue ?: m.groupValues[1].toIntOrNull()
-                val mins = m.groupValues[2].toIntOrNull() ?: 0
-                val secs = m.groupValues[3].toIntOrNull() ?: 0
-                val total = mins * 60 + secs
-                if (total in 0..1800) clockSec = total
-                scoreRed = scoreRed ?: m.groupValues[4].toIntOrNull()
-            }
-            if (clockSec == null) {
-                Regex("\\b([0-9]{1,2}):([0-5][0-9])\\b").find(topText)?.let { m ->
-                    val mins = m.groupValues[1].toIntOrNull() ?: 0
-                    val secs = m.groupValues[2].toIntOrNull() ?: 0
-                    val total = mins * 60 + secs
-                    if (total in 0..1800) clockSec = total
-                }
-            }
-        }
-
-        // 3. Match indicators
-        val hasGold = Regex("\\$[0-9]{2,5}").containsMatchIn(lower)
-        val skillKeywords = listOf(
-            "recall", "regen", "flicker", "retribution", "execute",
-            "petrify", "inspire", "sprint", "aoe", "mobility"
-        )
-        val hasSkillHud = skillKeywords.any { lower.contains(it) }
-
-        val deathKeywords = listOf("death replay", "respawn", "revive")
-        if (deathKeywords.any { lower.contains(it) }) {
-            hasDeathText = true
-            val respRegex = Regex("(?i)(?:death replay|respawn|revive)[^0-9]{0,15}([0-9]{1,2})")
-            respawnSec = respRegex.find(fullText)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..60 }
-            if (respawnSec == null) {
-                val centerNum = fullLines.firstOrNull { line ->
-                    val t = line.text.trim()
-                    Regex("^[0-9]{1,2}$").matches(t) &&
-                        line.cx in (w * 0.32f)..(w * 0.68f) &&
-                        line.cy in (h * 0.45f)..(h * 0.88f)
-                }
-                respawnSec = centerNum?.text?.trim()?.toIntOrNull()?.takeIf { it in 1..60 }
-            }
-        }
-
-        val inMatch = clockSec != null || hasGold || hasSkillHud || hasDeathText
-
-        if (!inMatch) {
-            return VisionFrame(
-                timestampMs = nowMs,
-                gameClockSec = null,
-                scoreBlue = null,
-                scoreRed = null,
-                allyIcons = 0,
-                enemyIcons = 0,
-                enemiesByZone = emptyMap(),
-                alliesByZone = emptyMap(),
-                isLikelyDead = false,
-                respawnSec = null,
-                avgBrightness = 0f,
-                confidence = 0.15f,
-                inMatch = false
+    suspend fun analyze(frame: Bitmap): VisionReading {
+        val w = frame.width
+        val h = frame.height
+        if (w < 64 || h < 64) {
+            return VisionReading(
+                inMatch = false,
+                parsedClockSeconds = null,
+                gold = null,
+                isDead = false,
+                respawnSeconds = null,
+                allyBlobs = 0,
+                enemyBlobs = 0,
+                rawSummary = "tiny frame"
             )
         }
 
-        // Clock fallback increment
-        if (clockSec != null) {
-            baseClockSec = clockSec
-            baseClockMs = nowMs
-        } else if (baseClockSec != null) {
-            val delta = ((nowMs - baseClockMs) / 1000L).toInt()
-            clockSec = (baseClockSec!! + delta).coerceIn(0, 1800)
+        // Crop 1: Top-center clock/score (e.g. "0 00:51 0")
+        val clockCrop = safeCropUpscale(frame, (w * 0.34f).toInt(), 0, (w * 0.32f).toInt(), (h * 0.12f).toInt(), 2f)
+        // Crop 2: Top-right gold (e.g. "$37/$444")
+        val goldCrop = safeCropUpscale(frame, (w * 0.72f).toInt(), 0, (w * 0.28f).toInt(), (h * 0.13f).toInt(), 2f)
+        // Crop 3: Bottom skills/HUD (Recall / Regen / Flicker)
+        val hudCrop = safeCropUpscale(frame, (w * 0.45f).toInt(), (h * 0.72f).toInt(), (w * 0.55f).toInt(), (h * 0.28f).toInt(), 1.5f)
+        // Crop 4: Center death replay / respawn timer
+        val centerCrop = safeCropUpscale(frame, (w * 0.25f).toInt(), (h * 0.30f).toInt(), (w * 0.50f).toInt(), (h * 0.40f).toInt(), 2f)
+
+        val clockText = ocrWithTimeout(clockCrop, 1500L)
+        val goldText = ocrWithTimeout(goldCrop, 1400L)
+        val hudText = ocrWithTimeout(hudCrop, 1300L)
+        val centerText = ocrWithTimeout(centerCrop, 1600L)
+
+        recycleSafely(clockCrop, goldCrop, hudCrop, centerCrop)
+
+        val parsedClock = extractClockSeconds(clockText) ?: extractClockSeconds(goldText)
+        val parsedGold = extractGold(goldText)
+        val hudLower = hudText.lowercase()
+        val centerLower = centerText.lowercase()
+
+        val hasHudSignal = hudLower.contains("recall") ||
+            hudLower.contains("regen") ||
+            hudLower.contains("flicker") ||
+            hudLower.contains("retribution") ||
+            hudLower.contains("inspire") ||
+            hudLower.contains("sprint") ||
+            hudLower.contains("purify") ||
+            hudLower.contains("aegis") ||
+            hudLower.contains("execute") ||
+            hudLower.contains("arrival") ||
+            hudLower.contains("flameshot") ||
+            hudLower.contains("vengeance") ||
+            hudLower.contains("petrify")
+
+        val hasDeathText = centerLower.contains("view death replay") ||
+            centerLower.contains("death replay") ||
+            centerLower.contains("respawn") ||
+            centerLower.contains("revive")
+
+        val respawnSec = if (hasDeathText) {
+            extractRespawnSeconds(centerLower)
+        } else {
+            null
         }
 
-        val (enemyBlobs, allyBlobs) = detectMinimapBlobs(bitmap, w, h)
-        val enemyZones = mutableMapOf<MapZone, Int>()
-        val allyZones = mutableMapOf<MapZone, Int>()
+        val (allyBlobs, enemyBlobs) = analyzeMinimapBlobs(frame)
 
-        for (b in enemyBlobs) {
-            val z = zoneFor(b.cx, b.cy, w, h)
-            enemyZones[z] = (enemyZones[z] ?: 0) + 1
-        }
-        for (b in allyBlobs) {
-            val z = zoneFor(b.cx, b.cy, w, h)
-            allyZones[z] = (allyZones[z] ?: 0) + 1
-        }
+        val inMatch = parsedClock != null ||
+            parsedGold != null ||
+            hasHudSignal ||
+            hasDeathText ||
+            (allyBlobs + enemyBlobs >= 2)
 
-        val isDead = hasDeathText || respawnSec != null
-        val conf = when {
-            clockSec != null -> 0.90f
-            hasGold || hasSkillHud -> 0.78f
-            else -> 0.65f
+        val summary = buildString {
+            append("clk=").append(clockText.replace('\n', ' ').take(18))
+            append(" | gld=").append(goldText.replace('\n', ' ').take(14))
+            if (hasDeathText) append(" | dead=").append(respawnSec ?: -1)
         }
 
-        return VisionFrame(
-            timestampMs = nowMs,
-            gameClockSec = clockSec,
-            scoreBlue = scoreBlue,
-            scoreRed = scoreRed,
-            allyIcons = allyBlobs.size.coerceAtMost(5),
-            enemyIcons = enemyBlobs.size.coerceAtMost(5),
-            enemiesByZone = enemyZones,
-            alliesByZone = allyZones,
-            isLikelyDead = isDead,
-            respawnSec = respawnSec,
-            avgBrightness = 0f,
-            confidence = conf,
-            inMatch = true
+        return VisionReading(
+            inMatch = inMatch,
+            parsedClockSeconds = parsedClock,
+            gold = parsedGold,
+            isDead = inMatch && hasDeathText,
+            respawnSeconds = respawnSec,
+            allyBlobs = allyBlobs,
+            enemyBlobs = enemyBlobs,
+            rawSummary = summary
         )
     }
 
-    private fun ocrBitmap(bitmap: Bitmap, timeoutMs: Long): List<OcrLine> {
+    private suspend fun ocrWithTimeout(bitmap: Bitmap?, timeoutMs: Long): String {
+        if (bitmap == null || bitmap.isRecycled) return ""
         return try {
-            val input = InputImage.fromBitmap(bitmap, 0)
-            val result = Tasks.await(recognizer.process(input), timeoutMs, TimeUnit.MILLISECONDS)
-            val out = mutableListOf<OcrLine>()
-            for (block in result.textBlocks) {
-                for (line in block.lines) {
-                    val r = line.boundingBox
-                    out.add(OcrLine(line.text, r?.centerX()?.toFloat() ?: 0f, r?.centerY()?.toFloat() ?: 0f))
-                }
-            }
-            out
+            withTimeoutOrNull(timeoutMs) {
+                val image = InputImage.fromBitmap(bitmap, 0)
+                val result = recognizer.process(image).await()
+                result.text ?: ""
+            } ?: ""
         } catch (_: Throwable) {
-            emptyList()
+            ""
         }
     }
 
-    private fun ocrRegion(
-        bitmap: Bitmap,
-        leftFrac: Float,
-        topFrac: Float,
-        rightFrac: Float,
-        bottomFrac: Float,
-        scale: Int,
-        timeoutMs: Long
-    ): List<OcrLine> {
-        val w = bitmap.width
-        val h = bitmap.height
-        val x0 = (w * leftFrac).toInt().coerceIn(0, w - 1)
-        val y0 = (h * topFrac).toInt().coerceIn(0, h - 1)
-        val x1 = (w * rightFrac).toInt().coerceIn(x0 + 16, w)
-        val y1 = (h * bottomFrac).toInt().coerceIn(y0 + 16, h)
-        val cw = (x1 - x0).coerceAtLeast(16)
-        val ch = (y1 - y0).coerceAtLeast(16)
+    private fun safeCropUpscale(
+        src: Bitmap,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        scale: Float
+    ): Bitmap? {
+        val sx = x.coerceIn(0, (src.width - 1).coerceAtLeast(0))
+        val sy = y.coerceIn(0, (src.height - 1).coerceAtLeast(0))
+        val sw = w.coerceAtMost(src.width - sx)
+        val sh = h.coerceAtMost(src.height - sy)
+        if (sw < 8 || sh < 8) return null
+        val cropped = Bitmap.createBitmap(src, sx, sy, sw, sh)
+        val targetW = (sw * scale).toInt().coerceIn(sw, 1280)
+        val targetH = (sh * scale).toInt().coerceIn(sh, 720)
+        val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        if (scaled != cropped) cropped.recycle()
+        return scaled
+    }
 
-        return try {
-            val crop = Bitmap.createBitmap(bitmap, x0, y0, cw, ch)
-            val scaled = Bitmap.createScaledBitmap(crop, cw * scale, ch * scale, true)
-            crop.recycle()
-            val input = InputImage.fromBitmap(scaled, 0)
-            val result = Tasks.await(recognizer.process(input), timeoutMs, TimeUnit.MILLISECONDS)
-            scaled.recycle()
-            val out = mutableListOf<OcrLine>()
-            for (block in result.textBlocks) {
-                for (line in block.lines) {
-                    val r = line.boundingBox
-                    out.add(OcrLine(line.text, r?.centerX()?.toFloat() ?: 0f, r?.centerY()?.toFloat() ?: 0f))
-                }
+    private fun extractClockSeconds(text: String): Int? {
+        if (text.isBlank()) return null
+        val matcher = clockPattern.matcher(text)
+        while (matcher.find()) {
+            val mins = matcher.group(1)?.toIntOrNull() ?: continue
+            val secs = matcher.group(2)?.toIntOrNull() ?: continue
+            if (mins in 0..59 && secs in 0..59) {
+                return mins * 60 + secs
             }
-            out
-        } catch (_: Throwable) {
-            emptyList()
         }
+        return null
     }
 
-    private fun detectMinimapBlobs(bitmap: Bitmap, w: Int, h: Int): Pair<List<Blob>, List<Blob>> {
-        val scanX0 = 0
-        val scanX1 = (w * 0.36f).toInt().coerceAtLeast(1)
-        val scanY0 = 0
-        val scanY1 = (h * 0.48f).toInt().coerceAtLeast(1)
-
-        val cell = 6
-        val gw = ((scanX1 - scanX0) / cell).coerceAtLeast(1)
-        val gh = ((scanY1 - scanY0) / cell).coerceAtLeast(1)
-        val redGrid = Array(gh) { IntArray(gw) }
-        val allyGrid = Array(gh) { IntArray(gw) }
-
-        var y = scanY0
-        while (y < scanY1) {
-            var x = scanX0
-            while (x < scanX1) {
-                val p = bitmap.getPixel(x, y)
-                val r = Color.red(p)
-                val g = Color.green(p)
-                val b = Color.blue(p)
-                val maxC = maxOf(r, g, b)
-                val minC = minOf(r, g, b)
-
-                val isRed = r > 135 && r > g + 35 && r > b + 30 && (maxC - minC) > 35
-                val isAlly = (b > 125 && b > r + 25 && (g > 65 || maxC > 135)) ||
-                    (g > 135 && b > 115 && r < 125 && (maxC - minC) > 30)
-
-                if (isRed || isAlly) {
-                    val gx = ((x - scanX0) / cell).coerceIn(0, gw - 1)
-                    val gy = ((y - scanY0) / cell).coerceIn(0, gh - 1)
-                    if (isRed) redGrid[gy][gx]++
-                    if (isAlly) allyGrid[gy][gx]++
-                }
-                x += 2
-            }
-            y += 2
+    private fun extractGold(text: String): Int? {
+        if (text.isBlank()) return null
+        val matcher = goldPattern.matcher(text)
+        while (matcher.find()) {
+            val raw = matcher.group(1)?.toIntOrNull() ?: continue
+            if (raw in 0..99999) return raw
         }
-        return Pair(extractBlobs(redGrid, gw, gh, cell), extractBlobs(allyGrid, gw, gh, cell))
+        return null
     }
 
-    private fun extractBlobs(grid: Array<IntArray>, gw: Int, gh: Int, cell: Int): List<Blob> {
-        val visited = Array(gh) { BooleanArray(gw) }
-        val blobs = mutableListOf<Blob>()
-        val queue = ArrayDeque<Pair<Int, Int>>()
+    private fun extractRespawnSeconds(text: String): Int? {
+        val matcher = respawnPattern.matcher(text)
+        while (matcher.find()) {
+            val v = matcher.group(1)?.toIntOrNull() ?: continue
+            if (v in 1..120) return v
+        }
+        return null
+    }
 
-        for (gy in 0 until gh) {
-            for (gx in 0 until gw) {
-                if (visited[gy][gx] || grid[gy][gx] < 2) continue
-                visited[gy][gx] = true
-                queue.clear()
-                queue.add(Pair(gx, gy))
-                var sumSamples = 0
-                var sumX = 0f
-                var sumY = 0f
-                var minGx = gx
-                var maxGx = gx
-                var minGy = gy
-                var maxGy = gy
+    private fun analyzeMinimapBlobs(frame: Bitmap): Pair<Int, Int> {
+        val w = frame.width
+        val h = frame.height
+        val mapSize = (minOf(w, h) * 0.24f).toInt().coerceIn(40, 260)
+        val startX = 0
+        val startY = (h - mapSize).coerceAtLeast(0)
+        val step = 6
 
-                while (queue.isNotEmpty()) {
-                    val (cx, cy) = queue.removeFirst()
-                    val samples = grid[cy][cx]
-                    sumSamples += samples
-                    sumX += cx * samples
-                    sumY += cy * samples
-                    if (cx < minGx) minGx = cx
-                    if (cx > maxGx) maxGx = cx
-                    if (cy < minGy) minGy = cy
-                    if (cy > maxGy) maxGy = cy
+        var ally = 0
+        var enemy = 0
 
-                    for (dy in -1..1) {
-                        for (dx in -1..1) {
-                            val nx = cx + dx
-                            val ny = cy + dy
-                            if (nx in 0 until gw && ny in 0 until gh && !visited[ny][nx] && grid[ny][nx] >= 2) {
-                                visited[ny][nx] = true
-                                queue.add(Pair(nx, ny))
-                            }
-                        }
-                    }
-                }
-
-                val bboxW = (maxGx - minGx + 1) * cell
-                val bboxH = (maxGy - minGy + 1) * cell
-                if (sumSamples in 14..260 && bboxW in 8..36 && bboxH in 8..36) {
-                    val cx = (sumX / sumSamples) * cell + cell / 2f
-                    val cy = (sumY / sumSamples) * cell + cell / 2f
-                    blobs.add(Blob(cx, cy, sumSamples))
+        for (y in startY until (startY + mapSize) step step) {
+            for (x in startX until (startX + mapSize) step step) {
+                val c = frame.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                if (b - r > 55 && b > 120) {
+                    ally++
+                } else if (r - b > 65 && r > 140 && g < 110) {
+                    enemy++
                 }
             }
         }
-        blobs.sortByDescending { it.score }
-        return blobs.take(5)
+        return Pair((ally / 6).coerceAtMost(5), (enemy / 6).coerceAtMost(5))
     }
 
-    private fun zoneFor(cx: Float, cy: Float, w: Int, h: Int): MapZone {
-        val nx = (cx / (w * 0.36f)).coerceIn(0f, 1f)
-        val ny = (cy / (h * 0.48f)).coerceIn(0f, 1f)
-        return when {
-            ny < 0.38f && nx > 0.35f -> MapZone.TOP
-            ny > 0.62f && nx < 0.65f -> MapZone.BOT
-            nx in 0.30f..0.70f && ny in 0.30f..0.70f ->
-                if ((nx + ny) % 0.2f < 0.1f) MapZone.RIVER else MapZone.MID
-            nx < 0.35f && ny < 0.40f -> MapZone.OWN_JUNGLE
-            nx > 0.65f && ny > 0.60f -> MapZone.ENEMY_JUNGLE
-            else -> MapZone.UNKNOWN
+    private fun recycleSafely(vararg bitmaps: Bitmap?) {
+        for (bmp in bitmaps) {
+            if (bmp != null && !bmp.isRecycled) bmp.recycle()
         }
     }
 

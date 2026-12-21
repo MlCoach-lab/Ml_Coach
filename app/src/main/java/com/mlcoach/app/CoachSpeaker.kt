@@ -2,47 +2,46 @@ package com.mlcoach.app
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.util.Locale
-import java.util.UUID
 
-class CoachSpeaker(context: Context) {
+class CoachSpeaker(context: Context) : TextToSpeech.OnInitListener {
+    private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     private var ready = false
-    private var speaking = false
-    @Volatile private var lastSpokenMs = 0L
-    private val minIntervalMs = 3500L
+    private var lastSpokenText = ""
+    private var lastSpokenAtMs = 0L
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ready = true
-                tts?.setLanguage(Locale.US)
-                tts?.setSpeechRate(1.05f)
-                tts?.setPitch(1.0f)
-            }
-        }
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) { speaking = true }
-            override fun onDone(utteranceId: String?) { speaking = false }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { speaking = false }
-        })
+        tts = TextToSpeech(appContext, this)
     }
 
-    fun speak(text: String) {
-        val engine = tts ?: return
-        if (!ready) return
+    override fun onInit(status: Int) {
+        if (status == TextToSpeech.SUCCESS) {
+            val res = tts?.setLanguage(Locale.US)
+            ready = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            tts?.setSpeechRate(1.05f)
+        } else {
+            ready = false
+            Log.w("CoachSpeaker", "TTS init failed: $status")
+        }
+    }
+
+    fun speakInMatch(text: String, minIntervalMs: Long = 9000L, force: Boolean = false) {
+        if (!ready || text.isBlank()) return
         val now = System.currentTimeMillis()
-        if (speaking || now - lastSpokenMs < minIntervalMs) return
-        lastSpokenMs = now
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+        if (!force && text == lastSpokenText && (now - lastSpokenAtMs) < minIntervalMs * 2) return
+        if (!force && (now - lastSpokenAtMs) < minIntervalMs) return
+
+        lastSpokenText = text
+        lastSpokenAtMs = now
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "mlc_${now}")
     }
 
     fun shutdown() {
+        ready = false
         tts?.stop()
         tts?.shutdown()
         tts = null
-        ready = false
     }
 }
