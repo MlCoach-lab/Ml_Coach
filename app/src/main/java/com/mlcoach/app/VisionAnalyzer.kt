@@ -7,7 +7,10 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.tasks.await
+import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.util.regex.Pattern
 
 data class VisionReading(
@@ -22,7 +25,7 @@ data class VisionReading(
 )
 
 class VisionAnalyzer {
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_TOOLS)
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     private val clockPattern = Pattern.compile("\\b([0-5]?\\d):([0-5]\\d)\\b")
     private val goldPattern = Pattern.compile("\\$?\\s*(\\d{1,5})(?:\\s*/\\s*\\d{1,5})?")
@@ -116,12 +119,19 @@ class VisionAnalyzer {
         )
     }
 
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
+        addOnFailureListener { err -> if (cont.isActive) cont.resumeWithException(err) }
+        addOnCanceledListener { if (cont.isActive) cont.cancel() }
+    }
+
     private suspend fun ocrWithTimeout(bitmap: Bitmap?, timeoutMs: Long): String {
         if (bitmap == null || bitmap.isRecycled) return ""
         return try {
             withTimeoutOrNull(timeoutMs) {
                 val image = InputImage.fromBitmap(bitmap, 0)
-                val result = recognizer.process(image).await()
+                val result = recognizer.process(image).awaitTask()
                 result.text ?: ""
             } ?: ""
         } catch (_: Throwable) {
