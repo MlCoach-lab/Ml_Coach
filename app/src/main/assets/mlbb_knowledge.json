@@ -1,0 +1,15 @@
+{
+  "game": "Mobile Legends: Bang Bang",
+  "version": "1.0",
+  "objectives": {
+    "turtle": { "first_spawn_sec": 120, "respawn_sec": 120, "warning_sec": 15 },
+    "lord": { "first_spawn_sec": 480, "respawn_sec": 180, "warning_sec": 20 }
+  },
+  "zones": ["TOP", "MID", "BOT", "RIVER", "ENEMY_JUNGLE", "OWN_JUNGLE"],
+  "rules": {
+    "missing_enemies": "If 3+ enemies were visible and drop to <=1 for 2+ frames, play safe.",
+    "river_group": "If 2+ enemies in river, rotate with team or trade opposite lane.",
+    "lane_pressure": "If enemy count in a lane exceeds ally count and is >=2, clear wave and rotate.",
+    "outnumbered": "If ally icons == 1 and enemy icons >=2 near river, retreat."
+  }
+}
