@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -83,17 +82,7 @@ class OverlayController(private val context: Context) {
             ).apply { topMargin = 5 }
             container.addView(panel, panelParams)
 
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            val isLandscape = dm.widthPixels > dm.heightPixels
-            val startX = if (isLandscape) {
-                (dm.widthPixels * 0.66f).toInt().coerceAtLeast(24)
-            } else {
-                (dm.widthPixels * 0.40f).toInt().coerceAtLeast(24)
-            }
-            val startY = (dm.heightPixels * 0.08f).toInt().coerceAtLeast(60)
-
+            // Anchor to TOP-END (top-right) so it stays away from minimap & clock in both orientations
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -102,9 +91,9 @@ class OverlayController(private val context: Context) {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = startX
-                y = startY
+                gravity = Gravity.TOP or Gravity.END
+                x = 40
+                y = 130
             }
 
             attachDrag(bubble!!, lp)
@@ -134,11 +123,11 @@ class OverlayController(private val context: Context) {
                     false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dx = (initialTouchX - event.rawX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) {
-                        lp.x = initialX + dx
-                        lp.y = initialY + dy
+                        lp.x = (initialX + dx).coerceAtLeast(0)
+                        lp.y = (initialY + dy).coerceAtLeast(0)
                         root?.let { wm.updateViewLayout(it, lp) }
                         true
                     } else false
