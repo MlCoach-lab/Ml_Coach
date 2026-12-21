@@ -36,7 +36,7 @@ class OverlayController(private val context: Context) {
 
             bubble = TextView(context).apply {
                 text = "ML"
-                textSize = 15f
+                textSize = 14f
                 setTextColor(Color.WHITE)
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
@@ -47,14 +47,14 @@ class OverlayController(private val context: Context) {
             }
 
             val density = context.resources.displayMetrics.density
-            val bubbleSize = (48 * density).toInt()
+            val bubbleSize = (44 * density).toInt()
             val bubbleParams = LinearLayout.LayoutParams(bubbleSize, bubbleSize)
 
             panel = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(16, 8, 16, 8)
+                setPadding(14, 7, 14, 7)
                 background = GradientDrawable().apply {
-                    cornerRadius = 18f
+                    cornerRadius = 16f
                     setColor(Color.parseColor("#CC101418"))
                     setStroke(2, Color.parseColor("#33B5E5"))
                 }
@@ -62,14 +62,14 @@ class OverlayController(private val context: Context) {
 
             adviceView = TextView(context).apply {
                 text = "ML Coach ready"
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(Color.WHITE)
-                maxWidth = (185 * density).toInt()
+                maxWidth = (175 * density).toInt()
             }
 
             statsView = TextView(context).apply {
                 text = "Waiting for screen capture..."
-                textSize = 10.5f
+                textSize = 10f
                 setTextColor(Color.parseColor("#B0BEC5"))
             }
 
@@ -80,7 +80,7 @@ class OverlayController(private val context: Context) {
             val panelParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 6 }
+            ).apply { topMargin = 5 }
             container.addView(panel, panelParams)
 
             val dm = DisplayMetrics()
@@ -88,11 +88,11 @@ class OverlayController(private val context: Context) {
             wm.defaultDisplay.getRealMetrics(dm)
             val isLandscape = dm.widthPixels > dm.heightPixels
             val startX = if (isLandscape) {
-                (dm.widthPixels * 0.72f).toInt().coerceAtLeast(24)
+                (dm.widthPixels * 0.66f).toInt().coerceAtLeast(24)
             } else {
-                (dm.widthPixels * 0.45f).toInt().coerceAtLeast(24)
+                (dm.widthPixels * 0.40f).toInt().coerceAtLeast(24)
             }
-            val startY = (dm.heightPixels * 0.10f).toInt().coerceAtLeast(80)
+            val startY = (dm.heightPixels * 0.08f).toInt().coerceAtLeast(60)
 
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -157,7 +157,7 @@ class OverlayController(private val context: Context) {
 
             if (!frame.inMatch) {
                 adviceView?.text = "🎮 Lobby / waiting for MLBB match..."
-                statsView?.text = "⏱ --:-- | Not in match"
+                statsView?.text = "⏱ --:-- | Capture active"
                 return@post
             }
 

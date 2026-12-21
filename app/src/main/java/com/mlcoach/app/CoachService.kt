@@ -20,6 +20,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
 import android.view.WindowManager
 
 class CoachService : Service() {
@@ -37,6 +39,9 @@ class CoachService : Service() {
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var currentRotation: Int = -1
 
     private lateinit var vision: VisionAnalyzer
     private lateinit var tactical: TacticalEngine
@@ -129,14 +134,31 @@ class CoachService : Service() {
         }
         projection.registerCallback(projectionCallback!!, captureHandler)
 
-        // Create virtual display only once - Android 14+ forbids creating it multiple times
-        createVirtualDisplayOnce(projection)
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val initialRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        currentRotation = initialRotation
+
+        // Create VirtualDisplay ONLY ONCE (Android 14+ rule)
+        createInitialVirtualDisplay(projection, initialRotation)
+
+        // On rotation, resize existing VirtualDisplay + swap ImageReader surface (NO second createVirtualDisplay)
+        displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    val newRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                    if (newRot != currentRotation) {
+                        currentRotation = newRot
+                        resizeVirtualDisplayForRotation(newRot)
+                    }
+                }
+            }
+        }
+        displayManager?.registerDisplayListener(displayListener, captureHandler)
     }
 
-    private fun createVirtualDisplayOnce(projection: MediaProjection) {
-        if (virtualDisplayCreated) return
-        virtualDisplayCreated = true
-
+    private fun metricsForRotation(rotation: Int): Triple<Int, Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -146,15 +168,53 @@ class CoachService : Service() {
         val shortEdge = minOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
         val scale = 1280f / longEdge.toFloat()
 
-        // Always use landscape dimensions because MLBB is landscape; if device is portrait,
-        // we still create a landscape-sized buffer to keep analysis consistent.
-        val captureW = (longEdge * scale).toInt().coerceAtLeast(640)
-        val captureH = (shortEdge * scale).toInt().coerceAtLeast(360)
+        val isPortrait = rotation == Surface.ROTATION_0 || rotation == Surface.ROTATION_180
+        val capW = ((if (isPortrait) shortEdge else longEdge) * scale).toInt().coerceAtLeast(360)
+        val capH = ((if (isPortrait) longEdge else shortEdge) * scale).toInt().coerceAtLeast(360)
+        return Triple(capW, capH, dm.densityDpi)
+    }
 
-        val reader = ImageReader.newInstance(captureW, captureH, PixelFormat.RGBA_8888, 2)
+    private fun createInitialVirtualDisplay(projection: MediaProjection, rotation: Int) {
+        if (virtualDisplayCreated) return
+        virtualDisplayCreated = true
+
+        val (capW, capH, dpi) = metricsForRotation(rotation)
+        val reader = createReader(capW, capH)
         imageReader = reader
-        lastAnalyzeMs = 0L
 
+        virtualDisplay = projection.createVirtualDisplay(
+            "MLCoachCapture",
+            capW,
+            capH,
+            dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            captureHandler
+        )
+    }
+
+    private fun resizeVirtualDisplayForRotation(rotation: Int) {
+        val vd = virtualDisplay ?: return
+        val (capW, capH, dpi) = metricsForRotation(rotation)
+
+        val newReader = createReader(capW, capH)
+        val oldReader = imageReader
+        imageReader = newReader
+
+        try {
+            vd.resize(capW, capH, dpi)
+            vd.surface = newReader.surface
+        } catch (_: Throwable) {
+        }
+
+        try {
+            oldReader?.close()
+        } catch (_: Throwable) {}
+    }
+
+    private fun createReader(capW: Int, capH: Int): ImageReader {
+        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader.setOnImageAvailableListener({ r ->
             val image: Image? = try {
                 r.acquireLatestImage()
@@ -193,17 +253,7 @@ class CoachService : Service() {
                 image.close()
             }
         }, captureHandler)
-
-        virtualDisplay = projection.createVirtualDisplay(
-            "MLCoachCapture",
-            captureW,
-            captureH,
-            dm.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            captureHandler
-        )
+        return reader
     }
 
     private fun imageToBitmap(image: Image): Bitmap {
@@ -224,6 +274,9 @@ class CoachService : Service() {
 
     override fun onDestroy() {
         CoachBus.updateRunning(false)
+        try {
+            displayListener?.let { displayManager?.unregisterDisplayListener(it) }
+        } catch (_: Throwable) {}
         try { virtualDisplay?.release() } catch (_: Throwable) {}
         try { imageReader?.close() } catch (_: Throwable) {}
         try {
