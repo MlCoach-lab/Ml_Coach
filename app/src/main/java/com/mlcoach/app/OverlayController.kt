@@ -2,6 +2,8 @@ package com.mlcoach.app
 
 import android.content.Context
 import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -16,6 +18,7 @@ class OverlayController(
     private val onStopRequested: () -> Unit
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var rootView: LinearLayout? = null
     private var timerText: TextView? = null
     private var callText: TextView? = null
@@ -30,6 +33,10 @@ class OverlayController(
     }
 
     fun show() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { show() }
+            return
+        }
         if (rootView != null) return
 
         val bg = GradientDrawable().apply {
@@ -129,6 +136,10 @@ class OverlayController(
     }
 
     fun render(state: CoachState) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { render(state) }
+            return
+        }
         if (!isRunning) return
         if (rootView == null) show()
         val clockLabel = if (state.inMatch) state.formattedClock else "--:--"
@@ -141,6 +152,10 @@ class OverlayController(
     }
 
     fun remove() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { remove() }
+            return
+        }
         val view = rootView ?: return
         try {
             windowManager.removeView(view)
